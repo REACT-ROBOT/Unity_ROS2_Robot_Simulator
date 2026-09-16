@@ -32,7 +32,8 @@ using RosMessageTypes.Std;
 /// BuildObservation と、ROS 経路と同じ関数を使う。
 ///
 /// プロトコル (リトルエンディアン、1 フレーム = uint32 長 + 本文):
-///   要求: uint8 op (1=INFO, 2=RESET, 3=STEP, 4=PING, 5=PAUSE)
+///   要求: uint8 op (1=INFO, 2=RESET, 3=STEP, 4=PING, 5=PAUSE, 6=SPAWN)
+///         SPAWN: 文字列 name, 文字列 urdf_path, float64 x, y, z, yaw (ROS 座標系) → 応答は status + 文字列 entity_name
 ///         uint16 n, n × 文字列 (uint16 長 + UTF-8) = エンティティ名
 ///         STEP のみ: uint32 steps, n × { uint16 m, m × { 文字列 関節名, float32 pos, vel, eff } }
 ///                    (pos/vel/eff は NaN で「指定しない」)
@@ -53,6 +54,7 @@ public partial class SimulationControl
     private const byte k_OpStep = 3;
     private const byte k_OpPing = 4;
     private const byte k_OpPause = 5;  // set_simulation_state(PAUSED) と同じ遷移
+    private const byte k_OpSpawn = 6;  // spawn_entity と同じ経路 (URDF のパスを直接渡す)
     private const int k_MaxFrameBytes = 64 * 1024 * 1024;
 
     private class LearningRequest
@@ -220,6 +222,11 @@ public partial class SimulationControl
         List<JointStateMsg> commands = null;
         ulong steps = 0;
         byte op = req.payload[0];
+        if (op == k_OpSpawn)
+        {
+            yield return HandleSpawnRequest(req);
+            yield break;
+        }
         try
         {
             using (var r = new BinaryReader(new MemoryStream(req.payload)))
@@ -422,6 +429,64 @@ public partial class SimulationControl
             }
         }
         req.response = response;
+        req.done.Set();
+    }
+
+    /// <summary>
+    /// SPAWN: spawn_entity サービスと同じ SpawnEntityCore で URDF ファイルをスポーンする。
+    /// 学習の準備を ROS 2 なしで済ませるための入口。STOPPED なら PAUSED に移す
+    /// (学習は一時停止中に進めるので、スポーン後そのまま STEP できる)。
+    /// </summary>
+    private IEnumerator HandleSpawnRequest(LearningRequest req)
+    {
+        string name = "", urdfPath = "";
+        double x = 0, y = 0, z = 0, yaw = 0;
+        try
+        {
+            using (var r = new BinaryReader(new MemoryStream(req.payload)))
+            {
+                r.ReadByte();
+                name = ReadString(r);
+                urdfPath = ReadString(r);
+                x = r.ReadDouble(); y = r.ReadDouble(); z = r.ReadDouble(); yaw = r.ReadDouble();
+            }
+        }
+        catch (Exception e)
+        {
+            req.response = EncodeError($"malformed spawn request: {e.Message}");
+            req.done.Set();
+            yield break;
+        }
+        if (!IsWorldLoaded)
+        {
+            req.response = EncodeError("No world is loaded");
+            req.done.Set();
+            yield break;
+        }
+        if (m_SimulationState == SimulationStateMsg.STATE_STOPPED)
+        {
+            CancelStepping();
+            ApplySimulationState(SimulationStateMsg.STATE_PAUSED);
+        }
+        var pose = new RosMessageTypes.Geometry.PoseStampedMsg();
+        pose.pose.position.x = x; pose.pose.position.y = y; pose.pose.position.z = z;
+        pose.pose.orientation.z = Math.Sin(yaw / 2.0); pose.pose.orientation.w = Math.Cos(yaw / 2.0);
+        var resource = new ResourceMsg { uri = "file://" + urdfPath, resource_string = "" };
+        SpawnResultMsg result = SpawnEntityCore(name, false, resource, "", pose);
+        if (result.result.result != ResultMsg.RESULT_OK)
+        {
+            req.response = EncodeError($"spawn failed ({result.result.result}): {result.result.error_message}");
+        }
+        else
+        {
+            using (var ms = new MemoryStream())
+            using (var w = new BinaryWriter(ms))
+            {
+                w.Write((byte)0);
+                WriteString(w, result.entity_name);
+                req.response = ms.ToArray();
+            }
+        }
         req.done.Set();
     }
 
