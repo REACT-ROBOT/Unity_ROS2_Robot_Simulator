@@ -39,6 +39,18 @@ using UnityEngine.UI;
 /// </remarks>
 public class EntityListPanel : MonoBehaviour
 {
+    /// <summary>
+    /// シーンファイルを編集せずにコードから常駐させる (PhysicsRateController と同じ方針)。
+    /// 核パッケージ (SimulationCore) は GUI を参照しないので、パネル側から SimulationControl に付く。
+    /// </summary>
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void Bootstrap()
+    {
+        if (FindFirstObjectByType<EntityListPanel>(FindObjectsInactive.Include) != null) return;
+        SimulationControl control = FindFirstObjectByType<SimulationControl>(FindObjectsInactive.Include);
+        if (control != null) control.gameObject.AddComponent<EntityListPanel>();
+    }
+
     const float ListPollInterval = 1f;    // エンティティ一覧のポーリング周期 [s]
     const float ValueSyncInterval = 0.1f; // スライダ表示の追従周期 [s]
 

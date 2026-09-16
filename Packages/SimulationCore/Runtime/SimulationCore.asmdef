@@ -1,0 +1,30 @@
+{
+    "name": "SimulationCore",
+    "rootNamespace": "",
+    "references": [
+        "Unity.Robotics.ROSTCPConnector",
+        "Unity.Robotics.ROSTCPConnector.Messages",
+        "Unity.Robotics.ROSTCPConnector.MessageGeneration",
+        "Unity.Robotics.UrdfImporter",
+        "UnitySensorsRuntime",
+        "UnitySensorsROSRuntime",
+        "NaughtyWaterBuoyancy.Runtime",
+        "ServoModel",
+        "SdfWorld",
+        "UrdfProperties",
+        "Hydrodynamics",
+        "Aerodynamics",
+        "UnityEngine.UI",
+        "Unity.TextMeshPro",
+        "Unity.Mathematics"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

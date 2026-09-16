@@ -6,7 +6,7 @@ using UnityEditor;
 using UnityEngine;
 
 /// <summary>
-/// ROS のインターフェース定義 (.msg/.srv/.action) から Assets/RosMessages 以下の
+/// ROS のインターフェース定義 (.msg/.srv/.action) から Packages/SimulationCore/Runtime/RosMessages 以下の
 /// C# クラスを再生成するバッチモード用エントリポイント。
 /// </summary>
 /// <remarks>
@@ -25,7 +25,7 @@ using UnityEngine;
 public static class GenerateRosMessages
 {
     const string k_DefaultInput = "../Unity_ROS2_sample/colcon_ws/src/simulation_interfaces";
-    const string k_OutputPath = "Assets/RosMessages";
+    const string k_OutputPath = "Packages/SimulationCore/Runtime/RosMessages";
 
     public static void Generate()
     {

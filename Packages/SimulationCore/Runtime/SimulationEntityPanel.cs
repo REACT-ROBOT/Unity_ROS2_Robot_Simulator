@@ -43,15 +43,8 @@ public partial class SimulationControl
         public bool isEffortMode;
     }
 
-    void Awake()
-    {
-        // エンティティ一覧パネルはコードから取り付ける (Start の ClockPub と同じ)。
-        // Start は本体ファイル側で定義済みなので、partial 側は Awake を使う。
-        if (GetComponent<EntityListPanel>() == null)
-        {
-            gameObject.AddComponent<EntityListPanel>();
-        }
-    }
+    // エンティティ一覧パネル (EntityListPanel) はシーン GUI 側 (Assets/Scripts) にあり、
+    // 自分で SimulationControl を探して常駐する。核 (このパッケージ) は GUI を参照しない。
 
     /// <summary>
     /// 現在スポーンされているエンティティを buffer へ詰める (破棄済みは除く)。

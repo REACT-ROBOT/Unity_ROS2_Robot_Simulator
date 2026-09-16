@@ -50,6 +50,19 @@
       "source": "embedded",
       "dependencies": {}
     },
+    "com.react-robot.simulation-core": {
+      "version": "file:SimulationCore",
+      "depth": 0,
+      "source": "embedded",
+      "dependencies": {
+        "com.react-robot.servo-model": "1.0.0",
+        "com.react-robot.sdf-world": "1.0.0",
+        "com.react-robot.urdf-properties": "1.0.0",
+        "com.react-robot.hydrodynamics": "1.0.0",
+        "com.react-robot.aerodynamics": "1.0.0",
+        "com.unity.ugui": "2.0.0"
+      }
+    },
     "com.react-robot.urdf-properties": {
       "version": "file:UrdfProperties",
       "depth": 0,

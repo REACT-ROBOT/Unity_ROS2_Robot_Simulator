@@ -32,7 +32,8 @@ using RosMessageTypes.Std;
 /// BuildObservation と、ROS 経路と同じ関数を使う。
 ///
 /// プロトコル (リトルエンディアン、1 フレーム = uint32 長 + 本文):
-///   要求: uint8 op (1=INFO, 2=RESET, 3=STEP, 4=PING, 5=PAUSE, 6=SPAWN)
+///   要求: uint8 op (1=INFO, 2=RESET, 3=STEP, 4=PING, 5=PAUSE, 6=SPAWN, 7=PLAY)
+///         STEP は steps=0 なら再生中 (PLAYING) でも受け付け、指令の適用と観測だけを行う (ライブ実行)
 ///         SPAWN: 文字列 name, 文字列 urdf_path, float64 x, y, z, yaw (ROS 座標系) → 応答は status + 文字列 entity_name
 ///         uint16 n, n × 文字列 (uint16 長 + UTF-8) = エンティティ名
 ///         STEP のみ: uint32 steps, n × { uint16 m, m × { 文字列 関節名, float32 pos, vel, eff } }
@@ -55,6 +56,7 @@ public partial class SimulationControl
     private const byte k_OpPing = 4;
     private const byte k_OpPause = 5;  // set_simulation_state(PAUSED) と同じ遷移
     private const byte k_OpSpawn = 6;  // spawn_entity と同じ経路 (URDF のパスを直接渡す)
+    private const byte k_OpPlay = 7;   // set_simulation_state(PLAYING) と同じ遷移 (ライブ実行用)
     private const int k_MaxFrameBytes = 64 * 1024 * 1024;
 
     private class LearningRequest
@@ -274,13 +276,44 @@ public partial class SimulationControl
             error = $"malformed request: {e.Message}";
         }
 
-        if (error == null && op != k_OpInfo && op != k_OpReset && op != k_OpStep && op != k_OpPause)
+        if (error == null && op != k_OpInfo && op != k_OpReset && op != k_OpStep && op != k_OpPause && op != k_OpPlay)
         {
             error = $"unknown op {op}";
         }
         if (error == null && !IsWorldLoaded)
         {
             error = "No world is loaded";
+        }
+        if (error == null && op == k_OpPlay)
+        {
+            // set_simulation_state(PLAYING) と同じ経路。ライブ実行 (実時間で方策を回す) の入口。
+            if (m_SimulationState != SimulationStateMsg.STATE_PLAYING)
+            {
+                CancelStepping();
+                try
+                {
+                    ApplySimulationState(SimulationStateMsg.STATE_PLAYING);
+                }
+                catch (Exception e)
+                {
+                    error = $"Failed to play: {e.Message}";
+                }
+            }
+            if (error != null)
+            {
+                req.response = EncodeError(error);
+            }
+            else
+            {
+                using (var ms = new MemoryStream())
+                using (var w = new BinaryWriter(ms))
+                {
+                    w.Write((byte)0); w.Write((ushort)0); w.Write(Time.fixedTimeAsDouble);
+                    req.response = ms.ToArray();
+                }
+            }
+            req.done.Set();
+            yield break;
         }
         if (error == null && op == k_OpPause)
         {
@@ -312,11 +345,16 @@ public partial class SimulationControl
             req.done.Set();
             yield break;
         }
-        if (error == null && op != k_OpInfo && m_SimulationState != SimulationStateMsg.STATE_PAUSED)
+        bool observeOnly = op == k_OpStep && steps == 0;
+        if (error == null && op != k_OpInfo && !observeOnly && m_SimulationState != SimulationStateMsg.STATE_PAUSED)
         {
             error = $"Simulation must be paused; it is in state {m_SimulationState}";
         }
-        if (error == null && m_Stepping)
+        if (error == null && observeOnly && m_SimulationState == SimulationStateMsg.STATE_STOPPED)
+        {
+            error = "Simulation is stopped";
+        }
+        if (error == null && m_Stepping && !observeOnly)
         {
             error = "Another step is still running";
         }
