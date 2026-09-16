@@ -32,6 +32,16 @@ public partial class SimulationControl
     /// 名前空間は付けない。初期姿勢は地面 (z=0) の空いた場所・無回転。
     /// </summary>
     /// <returns>成功したら true。失敗の理由は errorMessage に入る。</returns>
+    /// <summary>GUI 用: 名前でエンティティを消す (delete_entity と同じ経路)。無ければ false。</summary>
+    public bool TryDeleteEntityByName(string name)
+    {
+        foreach (GameObject e in m_EntityList)
+        {
+            if (e != null && e.name == name) { DespawnEntity(e); return true; }
+        }
+        return false;
+    }
+
     public bool TrySpawnRobotFromUrdf(string urdfPath, out string entityName, out string errorMessage)
     {
         entityName = null;
