@@ -37,7 +37,13 @@ using RosMessageTypes.Std;
 ///         STEP のみ: uint32 steps, n × { uint16 m, m × { 文字列 関節名, float32 pos, vel, eff } }
 ///                    (pos/vel/eff は NaN で「指定しない」)
 ///   応答: uint8 status (0=OK), status != 0 なら 文字列 error
-///         OK なら uint16 n, n × { uint16 k, k × { 文字列 関節名, float64 pos, vel, eff } }, /// </remarks>
+///         OK なら uint16 n, n × { uint16 k, k × { 文字列 関節名, float64 pos, vel, eff },
+///                                 float64 × 13 基体状態 (ROS 座標系・world: 位置 xyz、姿勢 xyzw、
+///                                 線速度 xyz、角速度 xyz) },
+///                 float64 sim_time (物理時間)
+///   RESET は関節をゼロ姿勢に戻し、基体をスポーン時の姿勢に置き直す (reset_simulation の
+///   SCOPE_STATE と同じ手順をエンティティ単位で行う)。
+/// </remarks>
 public partial class SimulationControl
 {
     public const string LearningPortEnvVar = "SIM_LEARNING_PORT";
@@ -334,7 +340,7 @@ public partial class SimulationControl
         {
             foreach (GameObject entity in entities)
             {
-                ResetArticulationState(entity);
+                ResetEntityToInitialState(entity);
             }
         }
 
@@ -390,6 +396,7 @@ public partial class SimulationControl
                     if (entities[i] == null || pubs[i] == null)
                     {
                         w.Write((ushort)0);
+                        for (int z = 0; z < 13; z++) w.Write(0.0);
                         continue;
                     }
                     JointStateMsg js = BuildObservation(names[i], pubs[i], op == k_OpStep ? steps : 0);
@@ -401,6 +408,13 @@ public partial class SimulationControl
                         w.Write(js.velocity[j]);
                         w.Write(js.effort[j]);
                     }
+                    // 基体の姿勢と速度 (get_entity_state と同じ BuildEntityState、ROS 座標系・world)。
+                    EntityStateMsg st = BuildEntityState(entities[i]);
+                    w.Write(st.pose.position.x); w.Write(st.pose.position.y); w.Write(st.pose.position.z);
+                    w.Write(st.pose.orientation.x); w.Write(st.pose.orientation.y);
+                    w.Write(st.pose.orientation.z); w.Write(st.pose.orientation.w);
+                    w.Write(st.twist.linear.x); w.Write(st.twist.linear.y); w.Write(st.twist.linear.z);
+                    w.Write(st.twist.angular.x); w.Write(st.twist.angular.y); w.Write(st.twist.angular.z);
                 }
                 // 物理時間 (FixedUpdate の積算)。ステップ数 × fixedDeltaTime とちょうど一致する。
                 w.Write(Time.fixedTimeAsDouble);
@@ -409,6 +423,25 @@ public partial class SimulationControl
         }
         req.response = response;
         req.done.Set();
+    }
+
+    /// <summary>
+    /// 関節をゼロ姿勢へ、基体をスポーン時の姿勢へ戻す。ResetAllEntitiesState と同じ手順を
+    /// 1 エンティティに対して行う (学習のエピソード開始用)。
+    /// </summary>
+    private void ResetEntityToInitialState(GameObject entity)
+    {
+        Vector3 initialPosition;
+        Quaternion initialRotation;
+        bool hasPosition = m_EntityInitialPose.TryGetValue(entity.name, out initialPosition);
+        bool hasRotation = m_EntityInitialRotation.TryGetValue(entity.name, out initialRotation);
+        if (!hasPosition || !hasRotation)
+        {
+            initialPosition = entity.transform.position;
+            initialRotation = entity.transform.rotation;
+        }
+        ResetArticulationState(entity);
+        PlaceEntityRootBodies(entity, initialPosition, initialRotation, true);
     }
 
     private static byte[] EncodeError(string message)

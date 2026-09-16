@@ -556,34 +556,29 @@ public partial class SimulationControl
 
     private IEnumerator StepRoutine(ulong steps, ActionGoalHandle handle, TaskCompletionSource<bool> completion)
     {
-        // ステップ中は 1 フレームに 1 物理ステップ分しか時間が積まれないように
-        // 絞る。フレームが複数ステップ分を先に積むと、最後のステップの直後に
-        // timeScale を 0 にしても積まれた残りが同じフレーム内で実行され、要求より
-        // 1〜数ステップ多く進む (超過量はフレーム時間依存 = 壁時計依存の
-        // 非決定性)。time_scale 倍率は clamp 後に掛かるので、倍率ぶんも割っておく。
-        // 代償はステップ速度の上限がフレームレートになること — RL 用途は
-        // target_fps を上げれば従来どおりの速度が出る。
         m_MaxDeltaBeforeStepping = Time.maximumDeltaTime;
+        m_CaptureBeforeStepping = Time.captureDeltaTime;
+
+        // ステップ中は Time.captureDeltaTime で 1 フレームの経過時間を「進めたいステップ数 ×
+        // fixedDeltaTime」に固定する。以前は maximumDeltaTime = fixedDeltaTime / timeScale で
+        // 1 フレーム 1 ステップに絞っていたが、Unity は maximumDeltaTime を fixedDeltaTime
+        // 未満に切り上げるので、実フレームが重いと (16 台の移動ロボットなど) 1 フレームに
+        // 実時間 × time_scale ぶんの物理が積まれ、要求より多く進んでいた (3 要求で 4 回、
+        // 100 要求で 107 回を実測)。captureDeltaTime は実フレーム時間に依らず同じ値を積む。
+        // time_scale はステップ中には使わない (フレーム単位で刻むので意味を持たない)。
+        Time.timeScale = 1f;
 
         // チャンク進行 (settings.stepping_steps_per_frame > 1、feedback 不要のとき):
-        // Time.captureDeltaTime で 1 フレームの (unscaled の) 経過時間をちょうど k ステップ分に
-        // 固定する。maximumDeltaTime は fixedDeltaTime 未満に絞れない (Unity が切り上げる)
-        // ので、timeScale を上げる方法では実フレーム時間に応じて多く回ってしまう。
-        // captureDeltaTime は実フレーム時間に依らず同じ値を積むので、FixedUpdate は
-        // 1 フレームにちょうど k 回になる (浮動小数の丸めで稀に ±1)。フレーム末に
-        // FixedUpdate の回数を数えて残りを求め、最後の 1 ステップ以上は下の従来ループ
-        // (1 フレーム 1 ステップ、WaitForFixedUpdate) で刻む。止まる位置は従来と同じ。
+        // 残り 1 ステップまでを 1 フレーム k ステップで進める。フレーム末に FixedUpdate の
+        // 回数を数えて残りを求め、最後は下の 1 フレーム 1 ステップのループで刻む。
         int perFrame = ConfiguredStepsPerFrame;
         ulong remaining = steps;
         if (handle == null && perFrame > 1 && steps > 1)
         {
-            m_CaptureBeforeStepping = Time.captureDeltaTime;
-            Time.timeScale = 1f;
             ulong target = m_FixedStepsRun + steps;
             while (remaining > 1)
             {
-                // 残り 1 ステップは必ず従来ループに残す (丸めで 1 回多く回っても
-                // 要求を超えないようにする)。
+                // 残り 1 ステップは必ず下のループに残す (丸めで 1 回多く回っても要求を超えない)。
                 ulong chunk = System.Math.Min((ulong)perFrame, remaining - 1);
                 float chunkTime = chunk * Time.fixedDeltaTime;
                 Time.maximumDeltaTime = chunkTime;
@@ -591,12 +586,12 @@ public partial class SimulationControl
                 yield return null;  // 次フレームの FixedUpdate 群が回った後 (Update 段) で再開
                 remaining = target > m_FixedStepsRun ? target - m_FixedStepsRun : 0;
             }
-            Time.captureDeltaTime = m_CaptureBeforeStepping;
-            m_CaptureBeforeStepping = 0f;
         }
 
-        Time.maximumDeltaTime = Time.fixedDeltaTime / Mathf.Max(ConfiguredTimeScale, 1f);
-        Time.timeScale = ConfiguredTimeScale;
+        // 1 フレーム 1 ステップ: WaitForFixedUpdate はその回の物理ステップが終わってから
+        // 再開するので、これを残り回数ぶんまわすとちょうど要求どおりで止まる。
+        Time.maximumDeltaTime = Time.fixedDeltaTime;
+        Time.captureDeltaTime = Time.fixedDeltaTime;
         for (ulong i = steps - remaining; i < steps; i++)
         {
             // WaitForFixedUpdate はその回の物理ステップが終わってから再開するので、
