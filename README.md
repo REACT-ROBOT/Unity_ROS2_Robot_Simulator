@@ -83,7 +83,7 @@ slides open a right-edge panel listing every spawned entity
 (same contents as `get_entities`; the list refreshes about once a second). Selecting an entity
 shows one slider per movable joint (revolute/prismatic with their URDF limits, continuous
 shown as -180…180 deg), labelled with the joint name and current position. Dragging a slider
-commands the joint through the same path as a `/joint_states` command (drive target, or the
+commands the joint through the same path as a `/joint_command` message (drive target, or the
 servo model when the URDF defines one), so manual sliders and ROS commands write the same
 target — the last writer wins. While a slider is not being dragged it follows the actual joint
 position, so externally commanded motion stays visible.
@@ -323,7 +323,9 @@ one. The fix is published as `sensor_msgs/NavSatFix` on `/<robot>/<link>/fix`.
 ### Joint command modes (effort control)
 
 Joint commands arrive as `sensor_msgs/JointState` on the robot's command topic
-(`joint_commands_topic` in `<ros2_control><hardware>`). By default a joint is driven by a
+(`joint_commands_topic` in `<ros2_control><hardware>`, default `/joint_command`; it must differ
+from the state topic, because the connector also delivers published messages to in-process
+subscribers). By default a joint is driven by a
 PD drive: `position[]` sets the drive target and `velocity[]` the target velocity.
 
 A joint whose `<ros2_control><joint>` entry declares

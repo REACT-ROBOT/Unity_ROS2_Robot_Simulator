@@ -82,7 +82,7 @@ ROS を使わずにロボットを出すこともできます。サイドバー�
 右端のパネルがスライドして開き、スポーン済みのエンティティが一覧されます
 (`get_entities` と同じ内容で、約 1 秒ごとに更新)。エンティティを選ぶと可動関節ごとに
 スライダが出ます (revolute/prismatic は URDF のリミット範囲、continuous は -180…180 度
-表示)。ラベルには関節名と現在位置が出ます。スライダを動かすと `/joint_states` の指令と
+表示)。ラベルには関節名と現在位置が出ます。スライダを動かすと `/joint_command` の指令と
 同じ経路 (ドライブ目標、サーボモデル指定時はモデル経由) で関節に指令が入るため、手動
 スライダと ROS 指令は同じ書き込み先を取り合い、後から書いたほうが勝ちます。ドラッグして
 いない間はスライダが実際の関節位置に追従するので、外部からの指令による動きも見えます。
@@ -312,7 +312,9 @@ GNSS 受信機は他のセンサ (imu, lidar, camera, contact など) と同様�
 ### 関節の指令モード (effort 制御)
 
 関節指令はロボットの指令トピック (`<ros2_control><hardware>` の
-`joint_commands_topic`) に `sensor_msgs/JointState` で届きます。既定では PD ドライブ
+`joint_commands_topic`、既定 `/joint_command`。状態トピックと同名にしてはいけません:
+コネクタは publish したメッセージをプロセス内の購読者にも配るので自分の状態が指令になります)
+に `sensor_msgs/JointState` で届きます。既定では PD ドライブ
 駆動で、`position[]` が目標位置、`velocity[]` が目標速度になります。
 
 `<ros2_control><joint>` に `<command_interface name="effort"/>` を宣言した関節

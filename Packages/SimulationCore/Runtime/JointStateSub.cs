@@ -18,7 +18,12 @@ public class JointStateSub : MonoBehaviour
     // command_interface の max パラメータの小さい方。
     public float[] effortLimits;
     public string[] jointName;
-    public string topicName = "/joint_states";
+    // 既定の指令トピック。JointStatePub の既定 (/joint_states) と同じ名前にしては
+    // いけない: ROS-TCP-Connector は publish したメッセージを同一プロセス内の
+    // 購読者にもそのまま配る (RosTopicState.OnMessageSent) ので、自分の状態を
+    // 指令として受け取り「目標 = 現在位置」で固まり、外からの指令が全部
+    // 上書きされる (joint_commands_topic を書かない URDF で腕が動かなかった原因)。
+    public string topicName = "/joint_command";
     public int jointLength = 19;
     private List<string> jointNameList;
     private ROSConnection ros;
