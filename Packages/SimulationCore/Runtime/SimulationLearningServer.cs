@@ -57,6 +57,7 @@ public partial class SimulationControl
     private const byte k_OpPause = 5;  // set_simulation_state(PAUSED) と同じ遷移
     private const byte k_OpSpawn = 6;  // spawn_entity と同じ経路 (URDF のパスを直接渡す)
     private const byte k_OpPlay = 7;   // set_simulation_state(PLAYING) と同じ遷移 (ライブ実行用)
+    private const byte k_OpSetPose = 8; // エンティティの基体を (x, y, z, yaw) へ置き直す (以後の RESET もそこへ戻る)
     private const int k_MaxFrameBytes = 64 * 1024 * 1024;
 
     private class LearningRequest
@@ -229,6 +230,11 @@ public partial class SimulationControl
             yield return HandleSpawnRequest(req);
             yield break;
         }
+        if (op == k_OpSetPose)
+        {
+            HandleSetPoseRequest(req);
+            yield break;
+        }
         try
         {
             using (var r = new BinaryReader(new MemoryStream(req.payload)))
@@ -371,11 +377,8 @@ public partial class SimulationControl
                     break;
                 }
                 JointStatePub pub = entity.GetComponent<JointStatePub>();
-                if (pub == null || pub.articulationBodies == null || pub.jointName == null)
-                {
-                    error = $"Entity '{name}' has no joint state publisher (no <ros2_control> in its URDF)";
-                    break;
-                }
+                if (pub != null && (pub.articulationBodies == null || pub.jointName == null)) pub = null;
+                // 関節を持たないエンティティ (物体) も観測できる: 関節 0 個 + 基体の姿勢・速度
                 entities.Add(entity);
                 pubs.Add(pub);
             }
@@ -395,6 +398,7 @@ public partial class SimulationControl
             {
                 JointStateMsg cmd = commands[i];
                 if (cmd.name.Length == 0) continue;
+                if (pubs[i] == null) { error = $"Entity '{names[i]}' has no joints to command"; break; }
                 JointStateSub sub = entities[i].GetComponent<JointStateSub>();
                 if (sub == null)
                 {
@@ -438,20 +442,27 @@ public partial class SimulationControl
                 for (int i = 0; i < entities.Count; i++)
                 {
                     // 消えたエンティティ (ステップ中の despawn) は関節 0 として返す。
-                    if (entities[i] == null || pubs[i] == null)
+                    if (entities[i] == null)
                     {
                         w.Write((ushort)0);
                         for (int z = 0; z < 13; z++) w.Write(0.0);
                         continue;
                     }
-                    JointStateMsg js = BuildObservation(names[i], pubs[i], op == k_OpStep ? steps : 0);
-                    w.Write((ushort)js.name.Length);
-                    for (int j = 0; j < js.name.Length; j++)
+                    if (pubs[i] == null)
                     {
-                        WriteString(w, js.name[j]);
-                        w.Write(js.position[j]);
-                        w.Write(js.velocity[j]);
-                        w.Write(js.effort[j]);
+                        w.Write((ushort)0);   // 物体: 関節無し、基体の状態だけ
+                    }
+                    else
+                    {
+                        JointStateMsg js = BuildObservation(names[i], pubs[i], op == k_OpStep ? steps : 0);
+                        w.Write((ushort)js.name.Length);
+                        for (int j = 0; j < js.name.Length; j++)
+                        {
+                            WriteString(w, js.name[j]);
+                            w.Write(js.position[j]);
+                            w.Write(js.velocity[j]);
+                            w.Write(js.effort[j]);
+                        }
                     }
                     // 基体の姿勢と速度 (get_entity_state と同じ BuildEntityState、ROS 座標系・world)。
                     EntityStateMsg st = BuildEntityState(entities[i]);
@@ -524,6 +535,67 @@ public partial class SimulationControl
                 WriteString(w, result.entity_name);
                 req.response = ms.ToArray();
             }
+        }
+        req.done.Set();
+    }
+
+    /// <summary>
+    /// SET_POSE: エンティティの基体を ROS 座標の (x, y, z, yaw) へ置き直し、速度を 0 にする。
+    /// 記録しているスポーン姿勢も更新するので、以後の RESET はここへ戻る (エピソードごとの初期配置のばらつき用)。
+    /// 応答は RESET と同じ形 (そのエンティティ 1 つの状態 + 物理時間)。
+    /// </summary>
+    private void HandleSetPoseRequest(LearningRequest req)
+    {
+        string name = "";
+        double x = 0, y = 0, z = 0, yaw = 0;
+        try
+        {
+            using (var r = new BinaryReader(new MemoryStream(req.payload)))
+            {
+                r.ReadByte();
+                name = ReadString(r);
+                x = r.ReadDouble(); y = r.ReadDouble(); z = r.ReadDouble(); yaw = r.ReadDouble();
+            }
+        }
+        catch (Exception e)
+        {
+            req.response = EncodeError($"malformed set_pose request: {e.Message}");
+            req.done.Set();
+            return;
+        }
+        if (!IsWorldLoaded) { req.response = EncodeError("No world is loaded"); req.done.Set(); return; }
+        if (!TryFindEntity(name, out GameObject entity)) { req.response = EncodeError($"No entity named '{name}'"); req.done.Set(); return; }
+        // spawn_entity と同じ変換 (ROS x, y, z → Unity -y, z, x; yaw は z 軸まわり)
+        Vector3 pos = new Vector3((float)-y, (float)z, (float)x);
+        Quaternion rot = ConvertQuaternion(new Quaternion(0f, 0f, (float)Math.Sin(yaw / 2.0), (float)Math.Cos(yaw / 2.0)));
+        m_EntityInitialPose[entity.name] = pos;
+        m_EntityInitialRotation[entity.name] = rot;
+        ResetArticulationState(entity);
+        PlaceEntityRootBodies(entity, pos, rot, true);
+        JointStatePub pub = entity.GetComponent<JointStatePub>();
+        if (pub != null && (pub.articulationBodies == null || pub.jointName == null)) pub = null;
+        using (var ms = new MemoryStream())
+        using (var w = new BinaryWriter(ms))
+        {
+            w.Write((byte)0);
+            w.Write((ushort)1);
+            if (pub == null)
+            {
+                w.Write((ushort)0);
+            }
+            else
+            {
+                JointStateMsg js = BuildObservation(entity.name, pub, 0);
+                w.Write((ushort)js.name.Length);
+                for (int j = 0; j < js.name.Length; j++) { WriteString(w, js.name[j]); w.Write(js.position[j]); w.Write(js.velocity[j]); w.Write(js.effort[j]); }
+            }
+            EntityStateMsg st = BuildEntityState(entity);
+            w.Write(st.pose.position.x); w.Write(st.pose.position.y); w.Write(st.pose.position.z);
+            w.Write(st.pose.orientation.x); w.Write(st.pose.orientation.y); w.Write(st.pose.orientation.z); w.Write(st.pose.orientation.w);
+            w.Write(st.twist.linear.x); w.Write(st.twist.linear.y); w.Write(st.twist.linear.z);
+            w.Write(st.twist.angular.x); w.Write(st.twist.angular.y); w.Write(st.twist.angular.z);
+            w.Write(Time.fixedTimeAsDouble);
+            req.response = ms.ToArray();
         }
         req.done.Set();
     }
