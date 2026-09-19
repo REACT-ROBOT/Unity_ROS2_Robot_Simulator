@@ -58,6 +58,17 @@ public partial class SimulationControl
     private const byte k_OpSpawn = 6;  // spawn_entity と同じ経路 (URDF のパスを直接渡す)
     private const byte k_OpPlay = 7;   // set_simulation_state(PLAYING) と同じ遷移 (ライブ実行用)
     private const byte k_OpSetPose = 8; // エンティティの基体を (x, y, z, yaw) へ置き直す (以後の RESET もそこへ戻る)
+    private const byte k_OpSetJoints = 9; // 関節を指定の位置へ直接置く (速度 0、駆動目標も同じ値)。エピソード開始姿勢のばらつき用
+    private const byte k_OpSetDynamics = 10; // 質量・摩擦・駆動ゲインをスポーン時の値に対する倍率で変える (domain randomization)
+
+    /// <summary>SET_DYNAMICS が倍率の基準にする、スポーン時の値。</summary>
+    private class DynamicsOriginals
+    {
+        public List<(ArticulationBody body, float mass)> masses = new List<(ArticulationBody, float)>();
+        public List<(ArticulationBody body, float stiffness, float damping)> drives = new List<(ArticulationBody, float, float)>();
+        public List<(Collider collider, PhysicsMaterial material)> colliders = new List<(Collider, PhysicsMaterial)>();
+    }
+    private readonly Dictionary<string, DynamicsOriginals> m_DynamicsOriginals = new Dictionary<string, DynamicsOriginals>();
     private const int k_MaxFrameBytes = 64 * 1024 * 1024;
 
     private class LearningRequest
@@ -233,6 +244,16 @@ public partial class SimulationControl
         if (op == k_OpSetPose)
         {
             HandleSetPoseRequest(req);
+            yield break;
+        }
+        if (op == k_OpSetJoints)
+        {
+            HandleSetJointsRequest(req);
+            yield break;
+        }
+        if (op == k_OpSetDynamics)
+        {
+            HandleSetDynamicsRequest(req);
             yield break;
         }
         try
@@ -572,6 +593,143 @@ public partial class SimulationControl
         m_EntityInitialRotation[entity.name] = rot;
         ResetArticulationState(entity);
         PlaceEntityRootBodies(entity, pos, rot, true);
+        RespondWithEntityState(req, entity);
+    }
+
+    /// <summary>
+    /// SET_JOINTS: 関節を指定の位置 (rad / m) へ直接置き、速度を 0 にし、駆動目標 (サーボモデルの指令も) を同じ値にする。
+    /// 学習のエピソード開始姿勢をばらつかせる用。共有シーンでは「目標を送って整定を待つ」と他の env の物理も
+    /// 進んでしまうので、物理を進めずに置く。名前の無い関節はそのまま。応答は RESET と同じ形 (1 エンティティ)。
+    /// </summary>
+    private void HandleSetJointsRequest(LearningRequest req)
+    {
+        string name = "";
+        var joints = new List<string>();
+        var values = new List<double>();
+        try
+        {
+            using (var r = new BinaryReader(new MemoryStream(req.payload)))
+            {
+                r.ReadByte();
+                name = ReadString(r);
+                int m = r.ReadUInt16();
+                for (int i = 0; i < m; i++) { joints.Add(ReadString(r)); values.Add(r.ReadDouble()); }
+            }
+        }
+        catch (Exception e)
+        {
+            req.response = EncodeError($"malformed set_joints request: {e.Message}");
+            req.done.Set();
+            return;
+        }
+        if (!IsWorldLoaded) { req.response = EncodeError("No world is loaded"); req.done.Set(); return; }
+        if (!TryFindEntity(name, out GameObject entity)) { req.response = EncodeError($"No entity named '{name}'"); req.done.Set(); return; }
+        JointStatePub pub = entity.GetComponent<JointStatePub>();
+        if (pub == null || pub.articulationBodies == null || pub.jointName == null)
+        {
+            req.response = EncodeError($"Entity '{name}' has no joints");
+            req.done.Set();
+            return;
+        }
+        JointStateSub sub = entity.GetComponent<JointStateSub>();
+        for (int i = 0; i < joints.Count; i++)
+        {
+            int idx = Array.IndexOf(pub.jointName, joints[i]);
+            if (idx < 0 || idx >= pub.articulationBodies.Length)
+            {
+                req.response = EncodeError($"Entity '{name}' has no joint '{joints[i]}'");
+                req.done.Set();
+                return;
+            }
+            ArticulationBody ab = pub.articulationBodies[idx];
+            if (ab == null || ab.dofCount < 1) continue;
+            float v = (float)values[i];
+            ab.linearVelocity = Vector3.zero;
+            ab.angularVelocity = Vector3.zero;
+            var jp = ab.jointPosition; var jv = ab.jointVelocity; var jf = ab.jointForce;
+            jp[0] = v; jv[0] = 0f; jf[0] = 0f;
+            ab.jointPosition = jp; ab.jointVelocity = jv; ab.jointForce = jf;
+            ArticulationDrive drive = ab.xDrive;
+            drive.target = ab.jointType == ArticulationJointType.PrismaticJoint ? v : v * Mathf.Rad2Deg;
+            drive.targetVelocity = 0f;
+            ab.xDrive = drive;
+            ServoJointModel servo = ab.GetComponent<ServoJointModel>();
+            if (servo != null) { servo.ResetState(); servo.SetCommand(v, 0f); }
+        }
+        pub.ResetFeedback();   // 速度は位置差分なので、置いた直後の偽の速度を出さない
+        ForgetStepObserveBaseline(entity);
+        RespondWithEntityState(req, entity);
+    }
+
+    /// <summary>
+    /// SET_DYNAMICS: エンティティの質量 (全リンク)、摩擦 (全コライダ)、駆動ゲイン (全関節の stiffness/damping) を
+    /// スポーン時の値に対する倍率で変える。摩擦は倍率ではなく静・動摩擦係数の値 (負なら変えない、結合は average)。
+    /// 学習の domain randomization 用にエピソードごとに呼ぶ。基準値は最初の呼び出しで控える。
+    /// </summary>
+    private void HandleSetDynamicsRequest(LearningRequest req)
+    {
+        string name = "";
+        double massScale = 1, friction = -1, driveScale = 1;
+        try
+        {
+            using (var r = new BinaryReader(new MemoryStream(req.payload)))
+            {
+                r.ReadByte();
+                name = ReadString(r);
+                massScale = r.ReadDouble(); friction = r.ReadDouble(); driveScale = r.ReadDouble();
+            }
+        }
+        catch (Exception e)
+        {
+            req.response = EncodeError($"malformed set_dynamics request: {e.Message}");
+            req.done.Set();
+            return;
+        }
+        if (!IsWorldLoaded) { req.response = EncodeError("No world is loaded"); req.done.Set(); return; }
+        if (!TryFindEntity(name, out GameObject entity)) { req.response = EncodeError($"No entity named '{name}'"); req.done.Set(); return; }
+        if (!m_DynamicsOriginals.TryGetValue(entity.name, out DynamicsOriginals orig) || orig.masses.Count == 0 && orig.colliders.Count == 0)
+        {
+            orig = new DynamicsOriginals();
+            foreach (ArticulationBody ab in entity.GetComponentsInChildren<ArticulationBody>())
+            {
+                orig.masses.Add((ab, ab.mass));
+                if (ab.dofCount > 0) orig.drives.Add((ab, ab.xDrive.stiffness, ab.xDrive.damping));
+            }
+            foreach (Collider col in entity.GetComponentsInChildren<Collider>())
+            {
+                if (!col.isTrigger) orig.colliders.Add((col, col.sharedMaterial));
+            }
+            m_DynamicsOriginals[entity.name] = orig;
+        }
+        if (massScale > 0)
+        {
+            foreach (var (body, mass) in orig.masses) { if (body != null) body.mass = mass * (float)massScale; }
+        }
+        if (driveScale > 0)
+        {
+            foreach (var (body, stiffness, damping) in orig.drives)
+            {
+                if (body == null) continue;
+                ArticulationDrive d = body.xDrive;
+                d.stiffness = stiffness * (float)driveScale; d.damping = damping * (float)driveScale;
+                body.xDrive = d;
+            }
+        }
+        if (friction >= 0)
+        {
+            var mat = new PhysicsMaterial(entity.name + "_dr") { staticFriction = (float)friction, dynamicFriction = (float)friction, frictionCombine = PhysicsMaterialCombine.Average };
+            foreach (var (col, _) in orig.colliders) { if (col != null) col.sharedMaterial = mat; }
+        }
+        else
+        {
+            foreach (var (col, material) in orig.colliders) { if (col != null) col.sharedMaterial = material; }
+        }
+        RespondWithEntityState(req, entity);
+    }
+
+    /// <summary>1 エンティティの状態 (RESET / SET_POSE / SET_JOINTS の応答形) を書く。</summary>
+    private void RespondWithEntityState(LearningRequest req, GameObject entity)
+    {
         JointStatePub pub = entity.GetComponent<JointStatePub>();
         if (pub != null && (pub.articulationBodies == null || pub.jointName == null)) pub = null;
         using (var ms = new MemoryStream())
