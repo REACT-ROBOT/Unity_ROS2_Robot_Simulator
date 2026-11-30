@@ -2005,6 +2005,8 @@ public partial class SimulationControl : MonoBehaviour
                                 gnssSerializer.ConfigureSolution(gnssSensor);
                                 gnssMsgPublisher.serializer = gnssSerializer;
                                 gnssMsgPublisher.topicName = TrackPublishedTopic(robotObject.name, entityNamespace, "/" + robotObject.name + "/" + sensorLinkName + "/fix");
+                                // 同じ GameObject に GnssSkyViewSensor も載るので、従うセンサを明示する。
+                                gnssMsgPublisher.SyncTo(gnssSensor);
 
                                 // NavSatFix の status は RTK Fix と Float を区別できない
                                 // (どちらも GBAS_FIX)。gps_msgs/GPSFix の GPSStatus は
@@ -2012,6 +2014,7 @@ public partial class SimulationControl : MonoBehaviour
                                 // 区別も衛星配置も DOP もこちらで足りる。独自メッセージは不要。
                                 GpsFixMsgPublisher gnssExtendedPublisher =
                                     targetObject.AddComponent<GpsFixMsgPublisher>();
+                                gnssExtendedPublisher.SyncTo(gnssSensor);
                                 if (gnssUpdateRateNode != null)
                                 {
                                     SetPublisherUpdateRate(gnssExtendedPublisher,

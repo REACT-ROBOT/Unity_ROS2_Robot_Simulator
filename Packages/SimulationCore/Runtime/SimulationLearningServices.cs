@@ -21,7 +21,7 @@ using RosMessageTypes.SimulationInterfaces;
 ///
 /// 既存の挙動には触らない: 指令は JointStateSub の Callback と同じ経路、
 /// ステップは step_simulation と同じ RunSteps、観測は JointStatePub が持つ
-/// 関節配列をその場で読む (JointStatePub 自身の 30 Hz 配信はそのまま続く)。
+/// 関節配列をその場で読む (JointStatePub 自身の配信はそのまま続く)。
 /// </remarks>
 public partial class SimulationControl
 {

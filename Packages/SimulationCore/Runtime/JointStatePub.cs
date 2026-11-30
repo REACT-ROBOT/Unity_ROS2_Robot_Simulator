@@ -15,9 +15,12 @@ public class JointStatePub : MonoBehaviour
     public int jointLength = 19;
     // Feedback publish rate [Hz]. Robot controllers poll their motor feedback at
     // their own control cycle (BL26: 30 Hz) and get the LATEST joint state, so
-    // this bounds how stale that feedback can be. Values at or above the physics
-    // rate (1 / fixedDeltaTime) publish every physics step.
-    public float publishRateHz = 30f;
+    // this bounds how stale that feedback can be. 0 or less, or a value at or
+    // above the physics rate (1 / fixedDeltaTime), publishes every physics step
+    // (the default: a lower rate only holds the newest state back -- 30 Hz on
+    // 50 Hz physics published every 20 / 40 ms alternately, 17 ms late on
+    // average).
+    public float publishRateHz = 0f;
     private ROSConnection ros;
 
     float time;
@@ -73,6 +76,8 @@ public class JointStatePub : MonoBehaviour
             velocity = velocity,
             effort = effort
         };
+
+        StartCoroutine(PublishAfterPhysics());
     }
 
     /// <summary>
@@ -84,11 +89,35 @@ public class JointStatePub : MonoBehaviour
         _feedbackBaselineValid = false;
     }
 
-    void FixedUpdate()
+    void OnEnable()
     {
-        time += Time.deltaTime;
-        _elapsedSincePublish += Time.deltaTime;
-        float interval = (publishRateHz > 0f) ? (1f / publishRateHz) : 0.05f;
+        // コルーチンは無効化で止まるので、有効化のたびに張り直す
+        // (初回は Start より先に来るので、そのときは Start に任せる)。
+        if (_jointMsg != null)
+        {
+            StartCoroutine(PublishAfterPhysics());
+        }
+    }
+
+    // 関節の状態は「物理ステップの直後」に読む。FixedUpdate は同じ固定ステップの
+    // 物理演算より前に走るので、そこで読むと 1 ステップ前 (50 Hz で 20 ms 前) の
+    // 状態になる: 指令が効いたステップの結果が、次のステップまで外に出ない。
+    // WaitForFixedUpdate は物理演算の後に再開する。
+    IEnumerator PublishAfterPhysics()
+    {
+        var afterPhysics = new WaitForFixedUpdate();
+        while (true)
+        {
+            yield return afterPhysics;
+            SampleAndPublish(Time.fixedDeltaTime);
+        }
+    }
+
+    void SampleAndPublish(float stepTime)
+    {
+        time += stepTime;
+        _elapsedSincePublish += stepTime;
+        float interval = (publishRateHz > 0f) ? (1f / publishRateHz) : 0f;
         if (time < interval) return;
         // dt is the REAL elapsed time since the last publish -- the position
         // difference below must be divided by it. It is NOT the schedule
@@ -102,6 +131,7 @@ public class JointStatePub : MonoBehaviour
         // alternating 20/40 ms). Clamp the carry so a hitch cannot burst.
         time -= interval;
         if (time > interval) time = interval;
+        if (interval <= 0f) time = 0f;  // every physics step: nothing to carry
         var timestamp = new TimeStamp(Clock.Now);
 
         for (int i = 0; i < articulationBodies.Length; i++)
