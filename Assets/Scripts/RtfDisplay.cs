@@ -28,6 +28,7 @@ public class RtfDisplay : MonoBehaviour
 
     private float simAccum  = 0f;  // シミュレーション時間の積算 [s]
     private float wallAccum = 0f;  // 壁時計時間の積算 [s]
+    private double lastReal;
 
     /// <summary>
     /// FpsDisplay のラベルを複製して RTF 表示を組み立てる。
@@ -100,7 +101,11 @@ public class RtfDisplay : MonoBehaviour
     void Update()
     {
         simAccum  += Time.deltaTime;          // timeScale = 0 (停止・一時停止) 中は 0
-        wallAccum += Time.unscaledDeltaTime;  // 壁時計はいつも進む
+        // 壁時計はいつも進む。unscaledDeltaTime は captureDeltaTime が効いている間
+        // (ステップ実行、SimulationPacer) 実時間でなくなるので、実時間の差を自分で取る。
+        double nowReal = Time.realtimeSinceStartupAsDouble;
+        if (lastReal > 0.0) wallAccum += (float)(nowReal - lastReal);
+        lastReal = nowReal;
 
         if (wallAccum >= updateInterval)
         {

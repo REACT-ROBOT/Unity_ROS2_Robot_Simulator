@@ -240,6 +240,12 @@ therefore keeps flowing with a **frozen value** — the same behaviour as Gazebo
 Message stamps on `/joint_states`, `/ground_truth` and `/tf` are taken from this same clock,
 so everything published here shares one timeline.
 
+While playing with [step pacing](#step-pacing) on (the default), `/clock` is instead
+published once per physics step, at the start of the step (as long as a step is not
+shorter than the publish period): a message stamped with a step's time never arrives
+before the clock has reached that time. `joint_states` carries the time of the step it
+was read after, and `ground_truth` the time of the step whose result it holds.
+
 ## step_simulation
 
 Only while paused: advance the requested number of steps and stop again.
@@ -421,6 +427,8 @@ ros2 service call /delete_entity simulation_interfaces/srv/DeleteEntity "{ entit
 
 ## Runtime settings (`settings` in simulation_resources.json)
 
+<a id="step-pacing"></a>
+
 `simulation_resources.json` may also carry an optional `settings` section, applied once at
 startup:
 
@@ -435,8 +443,13 @@ startup:
 
 - `physics_hz` — physics rate: sets `Time.fixedDeltaTime = 1 / physics_hz`. Clamped to
   10–1000 Hz. Without the key the project default stays (50 Hz).
-- `target_fps` — rendering frame rate (`Application.targetFrameRate`). Clamped to 1–1000.
-  Without the key the startup default stays (10 FPS).
+- `target_fps` — rendering frame rate. Clamped to 1–1000. Without the key the startup
+  default stays (10 FPS). With `step_pacing` on (the default) frames run at the physics
+  rate while playing and this is how often one of them is drawn; paused, stepping, or with
+  `step_pacing: "off"`, it is `Application.targetFrameRate` as before.
+- `step_pacing` — how time is advanced while playing: `"catch_up"` (default),
+  `"slow_down"` or `"off"`. The environment variable `SIM_STEP_PACING` wins over the
+  file, and the sidebar's `Step Pacing` button changes it while running.
 
 The whole section and every field in it are optional; existing configs keep behaving
 exactly as before. When present, the values win over the built-in startup defaults
@@ -452,3 +465,29 @@ see [Known-Limitations.md](Known-Limitations.md). When repeatability matters, se
 rate once in `settings` instead of editing it live. The HUD next to the FPS counter shows
 the real-time factor (`RTF`) — simulated seconds per wall-clock second, `0.00` while
 stopped or paused — so the cost of a higher physics rate is visible immediately.
+
+### Step pacing
+
+Unity runs physics steps only at the start of a frame. With the frame rate and the
+physics rate set apart (60 FPS and 50 Hz), the steps come 16.7 ms apart four times and
+then 33.3 ms apart once, and `joint_states`, sensor samples and the effect of a command
+follow that pattern. Step pacing ties the frame to the physics step instead:
+
+- **`catch_up`** (default) — one physics step per frame, started every
+  `1 / physics_hz / time_scale` of real time. Message stamps on `joint_states`, `/clock`
+  and the sensors are then exactly one step apart. When a frame takes longer than that
+  (many cameras, a heavy scene), the next frame runs the steps that are due, so simulated
+  time keeps up with real time (RTF stays at `time_scale`); the steps of such a frame are
+  no longer evenly spaced, and cameras update less often than the physics. More than
+  1/3 s of lag is dropped.
+- **`slow_down`** — the same, but a frame never runs more than one step: when frames take
+  too long, simulated time falls behind real time (RTF drops) and every frame still
+  corresponds to exactly one step. More than 0.1 s of lag is dropped. Not meant for a
+  `time_scale` the machine cannot reach at one frame per step.
+- **`off`** — frames and physics run at their own rates, as up to v1.5.0.
+
+Stepping (`step_simulation`, `simulate_steps`, `step_and_observe`, the learning server)
+is not affected: pacing applies only while playing and steps aside while a step request
+runs. Measured with one BL26 at 50 Hz: arrivals of `joint_states` within ±2 ms of 20 ms
+go from 14 % (`off`) to about 80 %, and every stamp interval is exactly 20 ms. The player's
+main thread uses about 9 points more CPU, for waiting precisely.

@@ -54,6 +54,21 @@ public class SimulationSettingsConfig
     public int stepping_steps_per_frame;
 
     /// <summary>
+    /// 再生中の刻み方 (SimulationPacer)。環境変数 SIM_STEP_PACING が優先。
+    /// "catch_up" (既定): 1 フレームに 1 物理ステップを、実時間の一定周期
+    ///   (1 / physics_hz / time_scale) で始める。フレームが間に合わないときは次のフレームで
+    ///   複数ステップ回して実時間を守る (RTF 1)。
+    /// "slow_down": 同じだが、間に合わないときも 1 フレーム 1 ステップを守り、
+    ///   シミュレーション時刻が実時間より遅れる。
+    /// "off": フレームと物理を別々のレートで回す (v1.5.0 までの挙動)。
+    /// </summary>
+    /// <remarks>
+    /// off 以外では target_fps は描画のレートになる (フレームは物理レートで回り、描画だけ
+    /// 間引く)。joint_states・センサ・指令の反映が物理の刻みどおりに並ぶ。
+    /// </remarks>
+    public string step_pacing;
+
+    /// <summary>
     /// Physics.defaultSolverIterations。0 = 未指定 (Unity 既定の 6)。
     /// </summary>
     /// <remarks>
@@ -162,6 +177,18 @@ public class SimulationSettingsApplier : MonoBehaviour
             int fps = Mathf.Clamp(settings.target_fps, MinTargetFps, MaxTargetFps);
             Application.targetFrameRate = fps;
             Debug.Log($"[SimulationSettings] target_fps = {fps}");
+        }
+        if (!string.IsNullOrEmpty(settings.step_pacing)
+            && string.IsNullOrEmpty(Environment.GetEnvironmentVariable(SimulationPacer.EnvVar)))
+        {
+            if (SimulationPacer.TrySetMode(settings.step_pacing))
+            {
+                Debug.Log($"[SimulationSettings] step_pacing = {SimulationPacer.Mode}");
+            }
+            else
+            {
+                Debug.LogWarning($"[SimulationSettings] step_pacing = '{settings.step_pacing}' is not catch_up, slow_down or off; ignored");
+            }
         }
         if (settings.stepping_steps_per_frame > 1)
         {

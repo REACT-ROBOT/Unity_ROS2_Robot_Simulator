@@ -49,6 +49,34 @@ namespace Unity.Robotics.Core
         /// <summary>Seconds of simulated time since the last ResetTime().</summary>
         public static double TimeOrigin => s_TimeOrigin;
 
+        /// <summary>
+        /// True while every frame advances the clock by exactly one physics step
+        /// (SimulationPacer). Now then is the step's own time, without the real time
+        /// elapsed inside the frame: with Time.captureDeltaTime set, real time and
+        /// the frame's time no longer run together, and everything produced by one
+        /// step should carry one stamp.
+        /// </summary>
+        public static bool FrameLocked;
+
+        /// <summary>
+        /// Simulated time of the physics step: inside FixedUpdate, and after it
+        /// (WaitForFixedUpdate), the time of the step that is running or has just
+        /// run. The state read right after a step is the one a frame at this time
+        /// shows, so this is the stamp for data sampled per physics step -- unlike
+        /// Now it advances by exactly fixedDeltaTime from one step to the next.
+        /// </summary>
+        public static double PhysicsTime => Time.fixedTimeAsDouble - s_TimeOrigin + StepTimeOffset;
+
+        /// <summary>
+        /// Frame time minus the time of the physics step run in that frame, while
+        /// FrameLocked (0 otherwise). Unity runs a step once the frame's time has
+        /// reached the step's time plus one step, so with one step per frame the
+        /// two differ by a constant of about one step. Sensors read in Update stamp
+        /// the frame's time; adding this puts the per-step data (joint_states,
+        /// /clock) of the same frame on the same time.
+        /// </summary>
+        public static double StepTimeOffset;
+
         public static double TimeSinceFrameStart => Now - FrameStartTimeInSeconds;
 
         public static double FrameStartTimeInSeconds
@@ -72,7 +100,9 @@ namespace Unity.Robotics.Core
             {
                 return Mode switch
                 {
-                    ClockMode.UnityScaled => Time.timeAsDouble - s_TimeOrigin + UnityUnscaledTimeSinceFrameStart * Time.timeScale,
+                    ClockMode.UnityScaled => FrameLocked
+                        ? (Time.inFixedTimeStep ? PhysicsTime : Time.timeAsDouble - s_TimeOrigin)
+                        : Time.timeAsDouble - s_TimeOrigin + UnityUnscaledTimeSinceFrameStart * Time.timeScale,
                     // ClockMode.UnityUnscaled => Time.realtimeSinceStartupAsDouble,
                     // ClockMode.UnixEpoch => SecondsSinceUnixEpoch,
                     _ => throw new NotImplementedException()

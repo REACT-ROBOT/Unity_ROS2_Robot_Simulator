@@ -35,7 +35,14 @@ public partial class SimulationControl
     private WorldResourceMsg m_CurrentWorld;
 
     // step_simulation の進行状態。
-    private bool m_Stepping;
+    private bool m_SteppingValue;
+    private bool m_Stepping
+    {
+        get => m_SteppingValue;
+        set { m_SteppingValue = value; SteppingActive = value; }
+    }
+    /// <summary>step_simulation / simulate_steps / step_and_observe が進行中か (SimulationPacer が見る)。</summary>
+    public static bool SteppingActive { get; private set; }
     private TaskCompletionSource<bool> m_StepCompletion;
     private Coroutine m_StepCoroutine;
 

@@ -155,8 +155,14 @@ physics 設定・plugin は読み飛ばして応答に報告します。`get_ava
 { "settings": { "physics_hz": 100, "target_fps": 500, "time_scale": 10 } }
 ```
 
-- `target_fps` は既定の 10 FPS を引き上げ、センサが URDF の `update_rate` どおりに
-  配信できるようにします (センサはアプリのフレームレートより速くは更新されません)。
+- `target_fps` は描画の既定 10 FPS を引き上げます (再生中の意味は `step_pacing` を参照)。
+- `step_pacing` (既定 `catch_up`、ほかに `slow_down`、`off`。環境変数 `SIM_STEP_PACING`、
+  サイドバーの `Step Pacing` ボタンでも指定可) — 再生中、1 フレームに物理 1 ステップを、
+  実時間の `1 / physics_hz / time_scale` ごとに始めます。`joint_states`・センサ・指令の
+  反映が等間隔に並びます。フレームが間に合わないときは、次のフレームで複数ステップ回して
+  実時間を守る (`catch_up`) か、1 フレーム 1 ステップを守ってシミュレーション時刻が遅れます
+  (`slow_down`)。`off` は v1.5.0 までの挙動です。詳細は
+  [docs/Simulation-Interfaces-Services-ja.md](docs/Simulation-Interfaces-Services-ja.md)。
 - `time_scale` (0.1〜100) は `PLAYING` とステップ実行の両方で、壁時計に対する
   シミュレーション時間の倍率を変えます。物理は変わらず `1/physics_hz` 刻みで進むため、
   `step_simulation` の意味は変わりません — 壁時計上の速度だけが変わります。強化学習では

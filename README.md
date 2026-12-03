@@ -157,8 +157,15 @@ Pacing comes from `simulation_resources.json` (`SIMULATION_RESOURCES_CONFIG`):
 { "settings": { "physics_hz": 100, "target_fps": 500, "time_scale": 10 } }
 ```
 
-- `target_fps` lifts the 10 FPS default so sensors can publish at their URDF `update_rate`
-  (a sensor never updates faster than the application frame rate).
+- `target_fps` lifts the 10 FPS default for rendering (see `step_pacing` for what it means
+  while playing).
+- `step_pacing` (`catch_up` by default, `slow_down`, `off`; also `SIM_STEP_PACING` and the
+  sidebar's `Step Pacing` button) — while playing, one physics step per frame, started
+  every `1 / physics_hz / time_scale` of real time, so `joint_states`, sensors and the
+  effect of a command come at an even period. A frame that takes too long is followed by
+  several steps in the next one (`catch_up`: real time is kept) or simulated time falls
+  behind (`slow_down`: one step per frame is kept). `off` is the behaviour up to v1.5.0.
+  Details in [docs/Simulation-Interfaces-Services.md](docs/Simulation-Interfaces-Services.md).
 - `time_scale` (0.1–100) multiplies simulated time against the wall clock for both `PLAYING`
   and stepping. Physics still advances in exact `1/physics_hz` increments — only the
   wall-clock speed changes, so `step_simulation` semantics are untouched. For RL, pause the

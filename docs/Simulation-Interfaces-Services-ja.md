@@ -237,6 +237,12 @@ ros2 service call /get_available_worlds simulation_interfaces/srv/GetAvailableWo
 `/joint_states`・`/ground_truth`・`/tf` のスタンプも同じ時計から取っているので、
 ここから配信されるものは 1 本の時間軸を共有します。
 
+[step pacing](#step-pacing) が有効 (既定) な再生中は、`/clock` は物理ステップごとに 1 回、
+ステップの先頭で配信します (ステップの周期が配信周期より短くない場合)。あるステップの
+時刻でスタンプされたメッセージが、時計がその時刻に達する前に届くことはありません。
+`joint_states` は読み取った直前のステップの時刻、`ground_truth` はその値を作ったステップの
+時刻を持ちます。
+
 ## step_simulation
 
 一時停止中に限り、指定ステップだけ進めてまた止めます。
@@ -415,6 +421,8 @@ ros2 service call /delete_entity simulation_interfaces/srv/DeleteEntity "{ entit
 
 ## 実行時設定 (simulation_resources.json の `settings`)
 
+<a id="step-pacing"></a>
+
 `simulation_resources.json` には任意の `settings` 要素を置ける。起動時に 1 度だけ反映される。
 
 ```json
@@ -428,8 +436,13 @@ ros2 service call /delete_entity simulation_interfaces/srv/DeleteEntity "{ entit
 
 - `physics_hz` — 物理演算レート。`Time.fixedDeltaTime = 1 / physics_hz` を設定する。
   10〜1000 Hz にクランプ。キーが無ければプロジェクト既定の 50 Hz のまま。
-- `target_fps` — 描画フレームレート (`Application.targetFrameRate`)。1〜1000 にクランプ。
-  キーが無ければ起動時既定の 10 FPS のまま。
+- `target_fps` — 描画フレームレート。1〜1000 にクランプ。キーが無ければ起動時既定の
+  10 FPS のまま。`step_pacing` が有効 (既定) のとき、再生中のフレームは物理レートで回り、
+  この値はそのうち描画する頻度になる。一時停止中・ステップ実行中・`step_pacing: "off"` では
+  従来どおり `Application.targetFrameRate`。
+- `step_pacing` — 再生中の時刻の進め方: `"catch_up"` (既定)、`"slow_down"`、`"off"`。
+  環境変数 `SIM_STEP_PACING` がファイルより優先。サイドバーの `Step Pacing` ボタンで
+  実行中に切り替えられる。
 
 要素・フィールドはすべて任意で、無い構成は従来どおりに動く。指定した場合は起動時の
 既定値 (フレームレート入力欄がハードコードしている 10 FPS を含む) より優先され、
@@ -443,3 +456,28 @@ ros2 service call /delete_entity simulation_interfaces/srv/DeleteEntity "{ entit
 再現性が要る場合は実行中に触らず `settings` で起動時に決めておくこと。FPS 表示の隣の
 HUD には実時間係数 (`RTF`: 壁時計 1 秒あたりのシミュレーション秒。停止・一時停止中は
 `0.00`) が出るので、物理レートを上げたコストはすぐ確認できる。
+
+### ステップの刻み方 (step pacing)
+
+Unity は物理ステップをフレームの先頭でしか回さない。フレームレートと物理レートが別々だと
+(60 FPS と 50 Hz)、ステップは 16.7 ms 間隔が 4 回、33.3 ms 間隔が 1 回の並びになり、
+`joint_states`・センサ・指令の反映もその並びで出る。step pacing はフレームの側を物理に
+合わせる:
+
+- **`catch_up`** (既定) — 1 フレームに物理 1 ステップを、実時間の
+  `1 / physics_hz / time_scale` ごとに始める。`joint_states`・`/clock`・センサのスタンプは
+  ちょうど 1 ステップずつ並ぶ。フレームがそれより長くかかるとき (カメラが多い、重いシーン) は、
+  次のフレームで期限の来たステップをまとめて回すので、シミュレーション時刻は実時間に
+  ついていく (RTF は `time_scale` のまま)。そのフレームのステップは等間隔でなくなり、
+  カメラの更新は物理より少なくなる。1/3 秒を超える遅れは捨てる。
+- **`slow_down`** — 同じだが、1 フレームに 2 ステップ以上は回さない。フレームが間に
+  合わないときはシミュレーション時刻が実時間より遅れ (RTF が下がる)、どのフレームも
+  ちょうど 1 ステップに対応したままになる。0.1 秒を超える遅れは捨てる。1 フレーム
+  1 ステップでは届かない `time_scale` には向かない。
+- **`off`** — フレームと物理が別々のレートで回る (v1.5.0 までの挙動)。
+
+ステップ実行 (`step_simulation`、`simulate_steps`、`step_and_observe`、学習サーバ) には
+影響しない: 刻むのは再生中だけで、ステップ要求の実行中は手を引く。BL26 1 台・50 Hz での
+実測: `joint_states` の到着間隔が 20 ms ± 2 ms に入る割合は 14 % (`off`) → 約 80 %、
+スタンプ間隔はすべてちょうど 20 ms。正確に待つために、プレイヤーの主スレッドの CPU 使用が
+約 9 ポイント増える。

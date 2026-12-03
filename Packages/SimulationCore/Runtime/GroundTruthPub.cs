@@ -82,7 +82,9 @@ public class GroundTruthPub : MonoBehaviour
         // /joint_states や /clock と同じシミュレーション時刻 (Clock) でスタンプする。
         // 以前は DateTime.UtcNow (実時間) を使っていて、他のトピックと時系列が
         // 食い違っていた。
-        var timestamp = new TimeStamp(Clock.Now);
+        // FixedUpdate はその回の物理演算より前に走るので、ここで読める姿勢は 1 つ前の
+        // ステップの結果。スタンプもそのステップの時刻にする (joint_states と同じ基準)。
+        var timestamp = new TimeStamp(Clock.PhysicsTime - Time.fixedDeltaTime);
         int sec = timestamp.Seconds;
         uint nanosec = timestamp.NanoSeconds;
 

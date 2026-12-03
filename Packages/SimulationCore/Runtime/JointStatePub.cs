@@ -132,7 +132,10 @@ public class JointStatePub : MonoBehaviour
         time -= interval;
         if (time > interval) time = interval;
         if (interval <= 0f) time = 0f;  // every physics step: nothing to carry
-        var timestamp = new TimeStamp(Clock.Now);
+        // スタンプは物理ステップの時刻。Clock.Now (フレームの時刻 + フレーム内の実経過) だと
+        // 60 FPS / 50 Hz で間隔が 16.7 ms と 33.3 ms の並びになり、fixedDeltaTime の差分で
+        // 作っている速度と合わない。
+        var timestamp = new TimeStamp(Clock.PhysicsTime);
 
         for (int i = 0; i < articulationBodies.Length; i++)
         {
